@@ -42,6 +42,18 @@ If no key is set (or the provider errors), `/api/rag` falls back to grounded ext
 
 Rate limits (per IP): `/api/rag` 5 req/min, `/api/ingest` 10 req/min (max 100 live user docs).
 
+### API Endpoints (`api-py`, port 8000)
+
+| Endpoint | Description |
+|----------|-------------|
+| `GET /health` | API + engine status, seed status, LLM configured |
+| `POST /api/search` | `{query, mode: bm25\|vector\|hybrid, alpha, top_k, category}` → hits + `timing` (end-to-end ms, embed ms, Rust `took_us`) |
+| `GET /api/autocomplete?q=` | Trie prefix completion (proxied) |
+| `GET /api/stats` | Index stats (proxied) + API config |
+| `POST /api/ingest` | `{title, content, category?, tags?}` — 10 req/min/IP, max 100 live user docs |
+| `POST /api/rag` | Self-correcting LangGraph RAG — 5 req/min/IP → `{answer, citations, trace, rewritten_query, mode}` |
+| `GET /api/evals/run` | MRR / Recall@5 / Precision@5 / p95 latency for bm25 vs vector vs hybrid (cached; `?refresh=true`) |
+
 ## Local Quickstart
 
 > Commands below are placeholders until each component lands.
@@ -51,10 +63,16 @@ Rate limits (per IP): `/api/rag` 5 req/min, `/api/ingest` 10 req/min (max 100 li
 cd engine-rs
 cargo run --release
 
-# 2. Python API (port 8000)
+# 2. Python API (port 8000) — seeds the engine from data/seed_corpus.json if its index is empty
 cd api-py
 uv sync
-uv run uvicorn app.main:app --reload --port 8000
+uv run uvicorn src.main:app --port 8000 --proxy-headers
+
+# (optional) rebuild the seed corpus + bge-small embeddings
+uv run python scripts/build_seed_corpus.py
+
+# (optional) MCP server exposing hybrid_search / ask_knowledge_base / get_index_stats
+uv run python mcp_server.py            # stdio; set SEARCHFORGE_API_URL to target a deployment
 
 # 3. Web UI
 cd web
