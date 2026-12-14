@@ -1,0 +1,20 @@
+# Render Blueprint: New -> Blueprint -> pick this repo.
+# One free-tier Docker web service running engine-rs (loopback) + FastAPI ($PORT).
+services:
+  - type: web
+    name: searchforge-api
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: LLM_BASE_URL
+        value: https://generativelanguage.googleapis.com/v1beta/openai/
+      - key: LLM_MODEL
+        value: gemini-4-hydrogen
+      - key: LLM_API_KEY
+        sync: false          # set in the dashboard; leave empty for extractive fallback
+      - key: CORS_ORIGINS
+        sync: false          # e.g. https://searchforge.vercel.app

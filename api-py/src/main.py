@@ -78,7 +78,7 @@ def create_app(
         st = app.state
         st.settings = settings
         st.engine = engine or EngineClient(settings.engine_url)
-        st.embedder = embedder or FastEmbedder(settings.embed_model)
+        st.embedder = embedder or FastEmbedder(settings.embed_model, threads=settings.embed_threads)
         st.llm = llm or LLMClient(settings.llm_base_url, settings.llm_api_key, settings.llm_model,
                                   timeout_s=settings.llm_timeout_s)
         st.docs = docs if docs is not None else DocStore()

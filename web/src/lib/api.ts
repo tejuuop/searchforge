@@ -60,6 +60,8 @@ export interface Suggestion {
   text: string;
   term: string;
   doc_freq: number;
+  /** 0 = prefix completion; 1-2 = Levenshtein typo correction. */
+  distance: number;
 }
 
 export interface AutocompleteResponse {

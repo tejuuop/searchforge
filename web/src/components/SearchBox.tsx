@@ -138,7 +138,10 @@ export function SearchBox({ value, onChange, busy, placeholder }: {
               <span className="truncate">
                 <SuggestionText text={s.text} term={s.term} />
               </span>
-              <span className="shrink-0 font-mono text-[10px] text-ink-400 tabular-nums">{s.doc_freq} docs</span>
+              <span className="shrink-0 font-mono text-[10px] text-ink-400 tabular-nums">
+                {s.distance > 0 && <span className="mr-2 text-warn" title="Levenshtein typo correction">~{s.distance} edit{s.distance > 1 ? "s" : ""}</span>}
+                {s.doc_freq} docs
+              </span>
             </li>
           ))}
           <li className="flex items-center justify-between border-t border-ink-700 px-4 pt-1.5 pb-1 text-[10px] text-ink-500">

@@ -191,6 +191,9 @@ pub struct Suggestion {
     pub text: String,
     pub term: String,
     pub doc_freq: u32,
+    /// Levenshtein edits from the typed fragment: 0 for a true prefix
+    /// completion, 1–2 for a typo-tolerant fuzzy suggestion.
+    pub distance: usize,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -749,12 +752,29 @@ impl SearchIndex {
             Some(&(s, e)) if e == lower.len() => (&lower[..s], &lower[s..e]),
             _ => (lower.as_str(), ""),
         };
-        let suggestions = self
+        let suggest = |term: String, doc_freq: u32, distance: usize| Suggestion {
+            text: format!("{head}{term}"),
+            term,
+            doc_freq,
+            distance,
+        };
+        let mut suggestions: Vec<Suggestion> = self
             .word_trie
             .prefix_search(prefix, limit)
             .into_iter()
-            .map(|(term, doc_freq)| Suggestion { text: format!("{head}{term}"), term, doc_freq })
+            .map(|(term, doc_freq)| suggest(term, doc_freq, 0))
             .collect();
+        // Typo fallback: when nothing starts with the fragment, offer the
+        // closest whole words by Levenshtein distance (adaptive budget <= 2).
+        if suggestions.is_empty() {
+            suggestions = self
+                .word_trie
+                .fuzzy_search(prefix, max_edits_for(prefix))
+                .into_iter()
+                .take(limit)
+                .map(|m| suggest(m.term, m.weight, m.distance))
+                .collect();
+        }
         AutocompleteResponse {
             query: q.to_string(),
             prefix: prefix.to_string(),
@@ -1050,6 +1070,28 @@ pub(crate) mod tests {
         assert!(idx.autocomplete("own ", 8).suggestions.is_empty());
         // Stopwords never appear as suggestions.
         assert!(idx.autocomplete("an", 8).suggestions.is_empty());
+        assert!(r.suggestions.iter().all(|s| s.distance == 0));
+    }
+
+    #[test]
+    fn fuzzy_autocomplete_fallback_for_typos() {
+        let idx = build(vec![
+            doc("1", "", "tokio runtime", "rust"),
+            doc("2", "", "tokio tasks", "rust"),
+            doc("3", "", "raft consensus", "distributed-systems"),
+        ]);
+        // No word starts with "tokoi": fall back to edit distance.
+        let r = idx.autocomplete("async tokoi", 8);
+        assert_eq!(r.suggestions[0].text, "async tokio");
+        assert_eq!(r.suggestions[0].distance, 2);
+        assert_eq!(r.suggestions[0].doc_freq, 2);
+        // 4-char fragment gets a 1-edit budget.
+        let r = idx.autocomplete("rafy", 8);
+        assert_eq!(r.suggestions.iter().map(|s| s.term.as_str()).collect::<Vec<_>>(), vec!["raft"]);
+        assert_eq!(r.suggestions[0].distance, 1);
+        // Real prefixes never trigger the fallback; tiny fragments get no budget.
+        assert!(idx.autocomplete("tok", 8).suggestions.iter().all(|s| s.distance == 0));
+        assert!(idx.autocomplete("zq", 8).suggestions.is_empty());
     }
 
     #[test]

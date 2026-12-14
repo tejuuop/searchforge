@@ -1,0 +1,11 @@
+# Normalize text files; force LF where Linux tooling reads them in the container.
+* text=auto
+*.sh text eol=lf
+Dockerfile text eol=lf
+.dockerignore text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+
+# Binary artifacts
+*.bin binary
+*.onnx binary

@@ -1,10 +1,16 @@
 # SearchForge
 
+[![CI](https://github.com/tejuuop/searchforge/actions/workflows/ci.yml/badge.svg)](https://github.com/tejuuop/searchforge/actions/workflows/ci.yml)
+
 **A from-scratch Rust hybrid search engine + Python agentic RAG studio.**
 
 SearchForge combines a hand-built lexical/semantic search engine written in Rust (no `tantivy`, no `meilisearch`) with a FastAPI + LangGraph retrieval-augmented generation layer and a React dashboard for querying, ingesting, and inspecting rankings.
 
-> 🚧 Work in progress. Benchmark numbers and live URLs will be added in Phase 4.
+| Retrieval (hybrid, 20-query golden set) | MRR | Recall@5 | Precision@5 | p95 latency |
+|---|---|---|---|---|
+| BM25 + bge-small vectors fused with RRF | **0.845** | **0.692** | **0.510** | **7.02 ms** |
+
+Full breakdown in [Benchmarks](#benchmarks).
 
 ## Architecture
 
@@ -48,20 +54,21 @@ Rate limits (per IP): `/api/rag` 5 req/min, `/api/ingest` 10 req/min (max 100 li
 |----------|-------------|
 | `GET /health` | API + engine status, seed status, LLM configured |
 | `POST /api/search` | `{query, mode: bm25\|vector\|hybrid, alpha, top_k, category}` → hits + `timing` (end-to-end ms, embed ms, Rust `took_us`) |
-| `GET /api/autocomplete?q=` | Trie prefix completion (proxied) |
+| `GET /api/autocomplete?q=` | Trie prefix completion, with a Levenshtein (≤2) typo fallback when nothing matches the prefix; each suggestion carries `distance` (proxied) |
 | `GET /api/stats` | Index stats (proxied) + API config |
 | `POST /api/ingest` | `{title, content, category?, tags?}` — 10 req/min/IP, max 100 live user docs |
 | `POST /api/rag` | Self-correcting LangGraph RAG — 5 req/min/IP → `{answer, citations, trace, rewritten_query, mode}` |
 | `GET /api/evals/run` | MRR / Recall@5 / Precision@5 / p95 latency for bm25 vs vector vs hybrid (cached; `?refresh=true`) |
 
+
 ## Local Quickstart
 
-> Commands below are placeholders until each component lands.
-
 ```bash
-# 1. Rust engine (port 8081)
+# 1. Rust engine (127.0.0.1:8081) — boots from engine-rs/data/index.bin if present
 cd engine-rs
 cargo run --release
+# (optional) compile the seed corpus into a binary snapshot ahead of time
+cargo run --release -- build-snapshot ../api-py/data/seed_corpus.json data/index.bin
 
 # 2. Python API (port 8000) — seeds the engine from data/seed_corpus.json if its index is empty
 cd api-py
@@ -81,26 +88,79 @@ cp .env.example .env    # VITE_API_URL=http://localhost:8000 (trailing slashes a
 npm run dev
 ```
 
+### Docker
+
+```bash
+cp .env.example .env              # optional: add LLM_API_KEY, CORS_ORIGINS
+docker compose up --build         # engine-rs (internal) + api-py :8000 + web :5173
+
+# or the exact production image (engine + API in one container, as on Render)
+docker build -t searchforge .
+docker run --rm -p 8000:8000 --env-file .env searchforge
+```
+
+The root `Dockerfile` has two stages:
+
+1. **`rust:1-slim`** compiles `engine-rs` with `--release --locked` (dependency layer cached separately) and strips the binary.
+2. **`python:3.12-slim` + `uv`** installs the locked `api-py` deps (no dev deps, no PyTorch), downloads the `BAAI/bge-small-en-v1.5` ONNX model into `/app/models`, runs `scripts/build_seed_corpus.py` to embed the 570-doc corpus, and runs `engine-rs build-snapshot` to compile it into a binary index. At runtime `HF_HUB_OFFLINE=1` is set, so a container never touches the network to boot.
+
+`start.sh` (LF line endings forced by `.gitattributes`) starts `engine-rs` bound to `127.0.0.1:8081` only, polls its `/health` over bash `/dev/tcp`, then starts `uvicorn src.main:app --host 0.0.0.0 --port "${PORT:-8000}" --proxy-headers --forwarded-allow-ips="*"`. `SIGTERM`/`SIGINT` are forwarded to both processes; if either one dies the other is stopped and the container exits non-zero so Render restarts it.
+
 ### Checks
 
 ```bash
-(cd engine-rs && cargo clippy -- -D warnings && cargo test)
+(cd engine-rs && cargo clippy --all-targets -- -D warnings && cargo test)
 (cd api-py && uv run ruff check . && uv run pytest)
 (cd web && npm run build)
 ```
 
-## Deployment
+GitHub Actions (`.github/workflows/ci.yml`) runs the same three checks as parallel jobs (`rust-check`, `python-check`, `web-build`) on every push and pull request.
 
-| Target | Service | URL |
-|--------|---------|-----|
-| Backend (engine + API, single container) | Render (free tier) | _TBD — Phase 4_ |
-| Frontend | Vercel | _TBD — Phase 4_ |
+## Deployment ($0: Render + Vercel)
 
-The `Dockerfile` is a multi-stage build (`rust:1-slim` → `python:3.12-slim`) targeting <400 MB RAM; `start.sh` launches the engine and `uvicorn --proxy-headers`.
+| Target | Service | Config |
+|--------|---------|--------|
+| Backend (engine + API, single container) | Render free web service (512 MB) | `Dockerfile`, `render.yaml` |
+| Frontend (static SPA) | Vercel Hobby | `web/` (Vite preset) |
+
+### 1. Backend on Render
+
+1. Push this repo to GitHub (`tejuuop/searchforge`).
+2. In Render: **New → Blueprint** and select the repo. `render.yaml` defines a free Docker web service with `healthCheckPath: /health`.
+   *(Manual alternative: **New → Web Service → Docker**, root directory empty, Dockerfile path `./Dockerfile`, instance type **Free**, health check path `/health`.)*
+3. Set environment variables (see `.env.example`):
+   - `LLM_API_KEY`: a Gemini (or Groq) key. Leave it empty to run at $0 with extractive, cited answers.
+   - `LLM_BASE_URL` / `LLM_MODEL`: default to Gemini's OpenAI-compatible endpoint and `gemini-4-hydrogen`.
+   - `CORS_ORIGINS`: your Vercel URL, e.g. `https://searchforge.vercel.app` (fill in after step 2 below).
+4. Deploy. Render injects `$PORT`, which `start.sh` passes to uvicorn. Verify with `curl https://<service>.onrender.com/health` → `"status":"ok"`, `"docs":570`.
+
+> Free instances sleep after ~15 min idle; the first request after that takes a cold start (image pull + boot). Boot itself is fast: the engine loads its snapshot in a few ms and the model is already on disk.
+
+### 2. Frontend on Vercel
+
+1. **Add New → Project**, import the repo, set **Root Directory** to `web`. Vercel detects Vite (`npm run build` → `dist`).
+2. Add the env var `VITE_API_URL=https://<service>.onrender.com`. It's baked in at build time, so redeploy after changing it.
+3. Deploy, then copy the Vercel URL into Render's `CORS_ORIGINS` and redeploy the backend.
 
 ## Benchmarks
 
-_TBD — Phase 4 (latency p50/p95, snapshot load time, memory footprint, retrieval quality)._
+Measured with `GET /api/evals/run?refresh=true` against the 570-doc seed corpus: 20 golden queries (acronym, typo and paraphrase kinds), graded multi-document relevance, k = 5. Latency is end-to-end inside the API (query embedding + engine round-trip), measured on a local native run (Windows, release build).
+
+| Mode | MRR | Recall@5 | Precision@5 | p50 latency | p95 latency | p95 engine time |
+|------|-----|----------|-------------|-------------|-------------|-----------------|
+| BM25 | 0.874 | 0.692 | 0.540 | 1.30 ms | 1.72 ms | 596 µs |
+| Vector (bge-small) | 0.875 | 0.642 | 0.470 | 5.88 ms | 6.76 ms | 502 µs |
+| **Hybrid (RRF, α = 0.5)** | **0.845** | **0.692** | **0.510** | **5.90 ms** | **7.02 ms** | **553 µs** |
+
+By query kind (Recall@5): hybrid matches the best single mode on acronyms (1.00) and beats both on paraphrases (0.354 vs 0.292 BM25 / 0.313 vector). On typos, BM25 with fuzzy expansion leads (0.917 vs 0.833 hybrid). Hybrid MRR trails slightly overall (0.845 vs 0.874), and the gap comes entirely from paraphrase queries (0.612 vs 0.685); on acronyms and typos all three modes reach MRR 1.0.
+
+| Startup / footprint | Value |
+|---|---|
+| Snapshot build (`engine-rs build-snapshot`, 570 docs + 384-dim vectors) | 19 ms, 1.84 MB |
+| Snapshot load at boot | 2.8 ms |
+| Engine resident memory | ~11 MB |
+| API worker resident memory (model loaded, after evals) | ~266 MB |
+| Fuzzy autocomplete (`kubernets` → `kubernetes`) | < 0.5 ms |
 
 ## License
 

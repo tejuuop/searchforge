@@ -25,6 +25,7 @@ class Settings:
     engine_url: str = "http://127.0.0.1:8081"
     seed_corpus_path: Path = DEFAULT_SEED_PATH
     embed_model: str = "BAAI/bge-small-en-v1.5"
+    embed_threads: int | None = None  # ONNX Runtime intra-op threads; None = runtime default
     llm_base_url: str = DEFAULT_LLM_BASE_URL
     llm_api_key: str = ""
     llm_model: str = DEFAULT_LLM_MODEL
@@ -43,6 +44,7 @@ class Settings:
             engine_url=env("ENGINE_URL", cls.engine_url).rstrip("/"),
             seed_corpus_path=Path(env("SEED_CORPUS_PATH", str(DEFAULT_SEED_PATH))),
             embed_model=env("EMBED_MODEL", cls.embed_model),
+            embed_threads=_int_env("EMBED_THREADS", 0) or None,
             llm_base_url=env("LLM_BASE_URL", DEFAULT_LLM_BASE_URL) or DEFAULT_LLM_BASE_URL,
             llm_api_key=env("LLM_API_KEY", "").strip(),
             llm_model=env("LLM_MODEL", DEFAULT_LLM_MODEL) or DEFAULT_LLM_MODEL,

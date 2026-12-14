@@ -13,7 +13,9 @@ use std::fs::{self, File};
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 
-use crate::index::SearchIndex;
+use serde::Deserialize;
+
+use crate::index::{IngestDocument, SearchIndex, DEFAULT_VECTOR_DIM};
 
 /// Env var naming the snapshot file.
 pub const SNAPSHOT_PATH_ENV: &str = "INDEX_SNAPSHOT_PATH";
@@ -25,6 +27,8 @@ pub enum StorageError {
     Io(io::Error),
     Codec(bincode::Error),
     BadHeader,
+    /// The seed corpus JSON could not be parsed or indexed.
+    Seed(String),
 }
 
 impl fmt::Display for StorageError {
@@ -33,6 +37,7 @@ impl fmt::Display for StorageError {
             Self::Io(e) => write!(f, "snapshot I/O error: {e}"),
             Self::Codec(e) => write!(f, "snapshot encoding error: {e}"),
             Self::BadHeader => write!(f, "not a SearchForge snapshot (bad magic/version header)"),
+            Self::Seed(msg) => write!(f, "seed corpus error: {msg}"),
         }
     }
 }
@@ -83,6 +88,32 @@ pub fn load(path: &Path) -> Result<SearchIndex, StorageError> {
     let bytes = fs::read(path)?;
     let body = bytes.strip_prefix(MAGIC.as_slice()).ok_or(StorageError::BadHeader)?;
     Ok(bincode::deserialize(body)?)
+}
+
+/// The subset of `seed_corpus.json` (written by `api-py/scripts/build_seed_corpus.py`)
+/// the engine needs; other top-level fields are ignored.
+#[derive(Debug, Deserialize)]
+struct SeedCorpus {
+    #[serde(default)]
+    dims: Option<usize>,
+    documents: Vec<IngestDocument>,
+}
+
+/// Build an index from a seed corpus JSON file. Used at image build time
+/// (`engine-rs build-snapshot`) so the container boots from a precomputed
+/// binary snapshot instead of re-ingesting JSON over HTTP.
+pub fn index_from_seed_json(path: &Path, max_docs: usize) -> Result<SearchIndex, StorageError> {
+    let bytes = fs::read(path)?;
+    let seed: SeedCorpus =
+        serde_json::from_slice(&bytes).map_err(|e| StorageError::Seed(e.to_string()))?;
+    if seed.documents.is_empty() {
+        return Err(StorageError::Seed("corpus has no documents".into()));
+    }
+    let mut index = SearchIndex::new(seed.dims.unwrap_or(DEFAULT_VECTOR_DIM));
+    index
+        .add_documents(seed.documents, max_docs)
+        .map_err(|e| StorageError::Seed(e.to_string()))?;
+    Ok(index)
 }
 
 #[cfg(test)]
@@ -146,6 +177,31 @@ mod tests {
         loaded.add_documents(vec![doc("d", "", "consensus again", "rust")], usize::MAX).unwrap();
         assert_eq!(loaded.len(), 4);
 
+        fs::remove_dir_all(path.parent().unwrap()).ok();
+    }
+
+    #[test]
+    fn builds_index_from_seed_json() {
+        let path = temp_path("seed.json");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut v = vec![0.0_f32; DEFAULT_VECTOR_DIM];
+        v[0] = 1.0;
+        let seed = serde_json::json!({
+            "model": "test", "dims": DEFAULT_VECTOR_DIM, "count": 2,
+            "documents": [
+                {"id": "a", "title": "Raft", "content": "raft consensus leader election",
+                 "category": "distributed-systems", "tags": ["consensus"], "year": 2014, "vector": v},
+                {"id": "b", "title": "Tokio", "content": "async runtime for rust", "category": "rust"}
+            ]
+        });
+        fs::write(&path, serde_json::to_vec(&seed).unwrap()).unwrap();
+        let index = index_from_seed_json(&path, 10).unwrap();
+        assert_eq!(index.len(), 2);
+        assert!(index.contains("a") && index.contains("b"));
+        assert!(matches!(index_from_seed_json(&path, 1), Err(StorageError::Seed(_))));
+
+        fs::write(&path, br#"{"documents": []}"#).unwrap();
+        assert!(matches!(index_from_seed_json(&path, 10), Err(StorageError::Seed(_))));
         fs::remove_dir_all(path.parent().unwrap()).ok();
     }
 

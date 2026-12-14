@@ -1,0 +1,32 @@
+# VCS / editors
+.git
+.github
+.vscode
+.idea
+**/.DS_Store
+
+# Secrets
+.env
+**/.env
+
+# Rust build output (rebuilt in stage 1)
+engine-rs/target
+
+# Python envs and caches (rebuilt with uv in stage 2)
+**/.venv
+**/__pycache__
+**/.pytest_cache
+**/.ruff_cache
+api-py/tests
+
+# Regenerated during the image build
+api-py/data/seed_corpus.json
+**/data/*.bin
+
+# Frontend ships separately (Vercel)
+web
+
+# Docs / local tooling
+README.md
+CLAUDE.md
+docker-compose.yml
