@@ -1,0 +1,19 @@
+# Secrets
+.env
+
+# Python
+.venv/
+__pycache__/
+
+# Databases
+*.db
+
+# Rust
+target/
+
+# Frontend
+node_modules/
+dist/
+
+# Binary index snapshots
+data/*.bin
