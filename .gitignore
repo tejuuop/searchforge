@@ -14,6 +14,7 @@ target/
 # Frontend
 node_modules/
 dist/
+*.tsbuildinfo
 
 # Binary index snapshots
-data/*.bin
+**/data/*.bin

@@ -74,9 +74,10 @@ uv run python scripts/build_seed_corpus.py
 # (optional) MCP server exposing hybrid_search / ask_knowledge_base / get_index_stats
 uv run python mcp_server.py            # stdio; set SEARCHFORGE_API_URL to target a deployment
 
-# 3. Web UI
+# 3. Web UI (http://localhost:5173)
 cd web
 npm install
+cp .env.example .env    # VITE_API_URL=http://localhost:8000 (trailing slashes are stripped)
 npm run dev
 ```
 
